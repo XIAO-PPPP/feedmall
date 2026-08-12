@@ -53,11 +53,22 @@ func (vh *VideoHandler) PublishVideo(c *gin.Context) {
 		CoverURL:    req.CoverURL,
 		CreateTime:  time.Now(),
 	}
-	if err := vh.service.Publish(c.Request.Context(), video); err != nil {
+	// 幂等键：前端传入 client_token 时启用幂等保护
+	if req.ClientToken != "" {
+		video.IdempotencyKey = &req.ClientToken
+	}
+
+	result, err := vh.service.Publish(c.Request.Context(), video)
+	if err != nil {
 		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, video)
+
+	if result.Created {
+		c.JSON(http.StatusCreated, result.Video)
+	} else {
+		c.JSON(http.StatusOK, result.Video)
+	}
 }
 
 func (vh *VideoHandler) UploadVideo(c *gin.Context) {

@@ -19,8 +19,28 @@ type LikeService struct {
 	popularityMQ *rabbitmq.PopularityMQ
 }
 
-func NewLikeService(repo *LikeRepository, videoRepo *VideoRepository, cache *rediscache.Client, likeMQ *rabbitmq.LikeMQ, popularityMQ *rabbitmq.PopularityMQ) *LikeService {
-	return &LikeService{repo: repo, VideoRepo: videoRepo, cache: cache, likeMQ: likeMQ, popularityMQ: popularityMQ}
+// LikeOption 是 LikeService 的 Functional Options。
+// Redis 和 RabbitMQ 是可选依赖——不传时对应的加速/异步功能自动降级。
+type LikeOption func(*LikeService)
+
+func WithLikeCache(c *rediscache.Client) LikeOption {
+	return func(s *LikeService) { s.cache = c }
+}
+
+func WithLikeMQ(mq *rabbitmq.LikeMQ) LikeOption {
+	return func(s *LikeService) { s.likeMQ = mq }
+}
+
+func WithLikePopularityMQ(mq *rabbitmq.PopularityMQ) LikeOption {
+	return func(s *LikeService) { s.popularityMQ = mq }
+}
+
+func NewLikeService(repo *LikeRepository, videoRepo *VideoRepository, opts ...LikeOption) *LikeService {
+	s := &LikeService{repo: repo, VideoRepo: videoRepo}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func isDupKey(err error) bool {

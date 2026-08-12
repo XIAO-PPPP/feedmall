@@ -68,7 +68,7 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-admin}
       RABBITMQ_PASS: ${RABBITMQ_PASS:-password123}
     ports:
-      - "8080:8080"
+      - "8085:8080"
     volumes:
       - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
       - backend_uploads:/app/.run/uploads
@@ -113,6 +113,171 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
+
+  feed-service:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: feed-service
+    restart: always
+    environment:
+      CONFIG_PATH: /app/configs/config.docker.yaml
+      SERVER_PORT: "8081"
+      JWT_SECRET: ${JWT_SECRET:-feedsystem-dev-secret-key}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-feedsystem}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
+      - backend_uploads:/app/.run/uploads
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  product-service:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: product-service
+    restart: always
+    environment:
+      CONFIG_PATH: /app/configs/config.docker.yaml
+      SERVER_PORT: "8082"
+      JWT_SECRET: ${JWT_SECRET:-feedsystem-dev-secret-key}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-feedsystem}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+    ports:
+      - "8082:8082"
+    volumes:
+      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  order-service:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: order-service
+    restart: always
+    environment:
+      CONFIG_PATH: /app/configs/config.docker.yaml
+      SERVER_PORT: "8083"
+      JWT_SECRET: ${JWT_SECRET:-feedsystem-dev-secret-key}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-feedsystem}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+    ports:
+      - "8083:8083"
+    volumes:
+      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  user-service:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: user-service
+    restart: always
+    environment:
+      CONFIG_PATH: /app/configs/config.docker.yaml
+      SERVER_PORT: "8084"
+      JWT_SECRET: ${JWT_SECRET:-feedsystem-dev-secret-key}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-feedsystem}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+    ports:
+      - "8084:8084"
+    volumes:
+      - ./backend/configs/config.docker.yaml:/app/configs/config.yaml:ro
+      - backend_uploads:/app/.run/uploads
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  gateway:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: gateway
+    restart: always
+    environment:
+      GATEWAY_PORT: "8080"
+      FEED_SERVICE_URL: http://feed-service:8081
+      PRODUCT_SERVICE_URL: http://product-service:8082
+      ORDER_SERVICE_URL: http://order-service:8083
+      USER_SERVICE_URL: http://user-service:8084
+      BACKEND_SERVICE_URL: http://backend:8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      feed-service:
+        condition: service_healthy
+      product-service:
+        condition: service_started
+      order-service:
+        condition: service_started
+      user-service:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  prometheus:
+    image: prom/prometheus:latest
+    restart: always
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+
+  grafana:
+    image: grafana/grafana:latest
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./deploy/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
 
   frontend:
     build:

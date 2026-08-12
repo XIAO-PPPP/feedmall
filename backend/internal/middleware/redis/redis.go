@@ -114,3 +114,17 @@ func (c *Client) IncrementWithExpire(ctx context.Context, key string, expire tim
 		expire.Milliseconds(),
 	).Int64()
 }
+
+func (c *Client) IncrBy(ctx context.Context, key string, value int64) (int64, error) {
+	if c == nil || c.rdb == nil {
+		return 0, nil
+	}
+	return c.rdb.IncrBy(ctx, key, value).Result()
+}
+
+func (c *Client) DecrBy(ctx context.Context, key string, value int64) (int64, error) {
+	if c == nil || c.rdb == nil {
+		return 0, nil
+	}
+	return c.rdb.DecrBy(ctx, key, value).Result()
+}

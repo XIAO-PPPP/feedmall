@@ -39,6 +39,31 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
 
+FROM source AS feed-service-build
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/feed-service ./cmd/feed-service
+
+FROM source AS product-service-build
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/product-service ./cmd/product-service
+
+FROM source AS order-service-build
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/order-service ./cmd/order-service
+
+FROM source AS user-service-build
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/user-service ./cmd/user-service
+
+FROM source AS gateway-build
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway
+
 FROM alpine:3.21 AS base
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -s /sbin/nologin app
 WORKDIR /app
@@ -54,3 +79,28 @@ ENTRYPOINT ["/app/api"]
 FROM base AS worker
 COPY --from=worker-build /out/worker /app/worker
 ENTRYPOINT ["/app/worker"]
+
+FROM base AS feed-service
+COPY --from=feed-service-build /out/feed-service /app/feed-service
+EXPOSE 8081
+ENTRYPOINT ["/app/feed-service"]
+
+FROM base AS product-service
+COPY --from=product-service-build /out/product-service /app/product-service
+EXPOSE 8082
+ENTRYPOINT ["/app/product-service"]
+
+FROM base AS order-service
+COPY --from=order-service-build /out/order-service /app/order-service
+EXPOSE 8083
+ENTRYPOINT ["/app/order-service"]
+
+FROM base AS user-service
+COPY --from=user-service-build /out/user-service /app/user-service
+EXPOSE 8084
+ENTRYPOINT ["/app/user-service"]
+
+FROM base AS gateway
+COPY --from=gateway-build /out/gateway /app/gateway
+EXPOSE 8080
+ENTRYPOINT ["/app/gateway"]

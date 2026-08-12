@@ -34,3 +34,9 @@ go.work.sum
 # Editor/IDE
 .idea/
 .vscode/
+*.out
+backend/feed-service
+backend/gateway
+backend/product-service
+backend/order-service
+backend/user-service

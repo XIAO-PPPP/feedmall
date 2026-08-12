@@ -68,6 +68,38 @@ func (c *Client) ZRevRange(ctx context.Context, key string, start, stop int64) (
 	return c.rdb.ZRevRange(ctx, key, start, stop).Result()
 }
 
+// GeoLocation Redis GEO 返回的位置信息
+type GeoLocation struct {
+	Name string
+	Dist float64
+}
+
+// GeoSearch 查询附近的位置
+func (c *Client) GeoSearch(ctx context.Context, key string, lng, lat, radius float64, count int64) ([]GeoLocation, error) {
+	if c == nil || c.rdb == nil {
+		return nil, nil
+	}
+	results, err := c.rdb.GeoSearchLocation(ctx, key, &redis.GeoSearchLocationQuery{
+		GeoSearchQuery: redis.GeoSearchQuery{
+			Longitude:  lng,
+			Latitude:   lat,
+			Radius:     radius,
+			RadiusUnit: "m",
+			Sort:       "ASC",
+			Count:      int(count),
+		},
+		WithDist: true,
+	}).Result()
+	if err != nil {
+		return nil, err
+	}
+	locs := make([]GeoLocation, len(results))
+	for i, r := range results {
+		locs[i] = GeoLocation{Name: r.Name, Dist: r.Dist}
+	}
+	return locs, nil
+}
+
 func (c *Client) ZRevRangeByScore(ctx context.Context, key string, max, min string, offset, count int64) ([]string, error) {
 	if c == nil || c.rdb == nil {
 		return nil, nil

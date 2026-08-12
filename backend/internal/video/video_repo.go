@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -109,6 +110,41 @@ func (vr *VideoRepository) CountByAuthor(ctx context.Context, authorID uint) (in
 		return 0, err
 	}
 	return count, nil
+}
+
+// FindByAuthorAndIdempotencyKey 用于发布接口的幂等查询。
+// 当 key 为空字符串时返回 nil（幂等键为空视为不启用幂等）。
+func (vr *VideoRepository) FindByAuthorAndIdempotencyKey(ctx context.Context, authorID uint, key string) (*Video, error) {
+	if key == "" {
+		return nil, nil
+	}
+	var video Video
+	if err := vr.db.WithContext(ctx).
+		Where("author_id = ? AND idempotency_key = ?", authorID, key).
+		First(&video).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &video, nil
+}
+
+// isDuplicateKeyError 判断是否为 MySQL 1062 唯一键冲突。
+// 发布接口并发场景下，两个请求可能同时检测不到已有记录，
+// 第二个 INSERT 触发唯一索引冲突 → 幂等回查 → 返回已有记录。
+func isDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return true
+	}
+	return false
 }
 
 func (vr *VideoRepository) TotalLikesByAuthor(ctx context.Context, authorID uint) (int64, error) {

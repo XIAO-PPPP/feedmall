@@ -8,7 +8,10 @@ import (
 	"feedsystem_video_go/internal/middleware/jwt"
 	"feedsystem_video_go/internal/middleware/rabbitmq"
 	"feedsystem_video_go/internal/middleware/ratelimit"
+	"feedsystem_video_go/internal/middleware/requestid"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
+	"feedsystem_video_go/internal/order"
+	"feedsystem_video_go/internal/product"
 	"feedsystem_video_go/internal/social"
 	"feedsystem_video_go/internal/video"
 	"feedsystem_video_go/internal/worker"
@@ -21,11 +24,13 @@ import (
 
 func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ) *gin.Engine {
 	r := gin.Default()
+	r.Use(requestid.Middleware())
 	if err := r.SetTrustedProxies(nil); err != nil {
 		log.Printf("SetTrustedProxies failed: %v", err)
 	}
 	r.GET("/healthz", func(c *gin.Context) {
-		c.JSON(200, gin.H{"status": "ok"})
+		reqID, _ := c.Get("requestID")
+		c.JSON(200, gin.H{"status": "ok", "request_id": reqID})
 	})
 	r.Static("/static", "./.run/uploads")
 	// rate_limit
@@ -90,7 +95,11 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ) *g
 		likeMQ = nil
 	}
 	likeRepository := video.NewLikeRepository(db)
-	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ, popularityMQ)
+	likeService := video.NewLikeService(likeRepository, videoRepository,
+		video.WithLikeCache(cache),
+		video.WithLikeMQ(likeMQ),
+		video.WithLikePopularityMQ(popularityMQ),
+	)
 	likeHandler := video.NewLikeHandler(likeService)
 	likeGroup := r.Group("/like")
 	protectedLikeGroup := likeGroup.Group("")
@@ -250,6 +259,76 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ) *g
 			log.Printf("Notification SSE disabled (MQ not available)")
 		}
 	}()
+
+	// ======= Feed 秒杀商城新增 =======
+	// 商品模块
+	productRepo := product.NewRepository(db)
+	seckillCache := product.NewSeckillCache(cache)
+	productHandler := product.NewHandler(productRepo, seckillCache)
+
+	productGroup := r.Group("/api/v1/products")
+	{
+		productGroup.GET("", productHandler.ListProducts)
+		productGroup.GET("/:goods_id/seckill-status", func(c *gin.Context) {
+			goodsID := c.Param("goods_id")
+			statuses := seckillCache.BatchCheck(c.Request.Context(), []string{goodsID})
+			if s, ok := statuses[goodsID]; ok {
+				c.JSON(200, s)
+			} else {
+				c.JSON(200, gin.H{"active": false})
+			}
+		})
+	}
+
+	// 内部批量查询接口（Feed 服务调用）
+	r.POST("/internal/products/batch", productHandler.BatchGetProducts)
+
+	// 订单模块
+	orderRepo := order.NewRepository(db)
+	lockSvc := order.NewLockService(orderRepo, cache)
+	settleSvc := order.NewSettlementService(orderRepo, cache)
+	refundSvc := order.NewRefundService(orderRepo)
+	orderHandler := order.NewHandler(lockSvc, settleSvc, refundSvc, orderRepo)
+
+	orderGroup := r.Group("/api/v1/order")
+	{
+		orderGroup.POST("/lock", orderHandler.Lock)
+		orderGroup.POST("/settle", orderHandler.Settle)
+		orderGroup.POST("/refund", orderHandler.Refund)
+		orderGroup.GET("/:out_trade_no", orderHandler.GetOrder)
+	}
+
+	// 支付超时扫描（后台定时任务）
+	order.StartTimeoutScanner(orderRepo, refundSvc)
+
+	// 管理员路由（商品 + 秒杀管理）
+	adminGroup := r.Group("/api/v1/admin")
+	{
+		adminGroup.POST("/products", productHandler.CreateProduct)
+		adminGroup.PUT("/products/:goods_id", productHandler.UpdateProduct)
+		adminGroup.DELETE("/products/:goods_id", productHandler.DeleteProduct)
+		adminGroup.POST("/seckill", productHandler.CreateSeckill)
+		adminGroup.GET("/seckill", productHandler.ListSeckillActivities)
+		adminGroup.GET("/seckill/:activity_id/status", productHandler.GetSeckillStatus)
+	}
+
+	// 商品 Feed 流
+	newestFeedHandler := feed.NewNewestProductHandler(productRepo, seckillCache)
+	hotFeedHandler := feed.NewHotProductHandler(cache, productRepo, seckillCache)
+	nearbyFeedHandler := feed.NewNearbyProductHandler(cache, productRepo, seckillCache)
+	followingFeedHandler := feed.NewFollowingProductHandler(productRepo, seckillCache)
+
+	productFeedGroup := r.Group("/api/v1/feed/products")
+	{
+		productFeedGroup.GET("/newest", newestFeedHandler.ListNewest)
+		productFeedGroup.GET("/hot", hotFeedHandler.ListHot)
+		productFeedGroup.GET("/nearby", nearbyFeedHandler.ListNearby)
+	}
+	protectedProductFeedGroup := productFeedGroup.Group("")
+	protectedProductFeedGroup.Use(jwt.JWTAuth(accountRepository, cache))
+	{
+		protectedProductFeedGroup.GET("/following", followingFeedHandler.ListFollowing)
+	}
 
 	return r
 }

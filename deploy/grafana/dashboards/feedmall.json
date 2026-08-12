@@ -1,0 +1,17 @@
+{
+  "title": "FeedMall 微服务监控",
+  "panels": [
+    {
+      "title": "QPS by Service",
+      "targets": [{"expr": "rate(feedmall_http_requests_total[1m])", "legendFormat": "{{method}} {{path}}"}]
+    },
+    {
+      "title": "Active Connections",
+      "targets": [{"expr": "feedmall_active_connections"}]
+    },
+    {
+      "title": "Error Rate (5xx)",
+      "targets": [{"expr": "rate(feedmall_http_requests_total{status=~\"5..\"}[1m])"}]
+    }
+  ]
+}

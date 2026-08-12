@@ -11,12 +11,12 @@ import (
 
 type SocialService struct {
 	repo        *SocialRepository
-	accountrepo *account.AccountRepository
+	accountrepo account.AccountRepository
 	socialMQ    *rabbitmq.SocialMQ
 	cache       *rediscache.Client
 }
 
-func NewSocialService(repo *SocialRepository, accountrepo *account.AccountRepository, socialMQ *rabbitmq.SocialMQ, cache *rediscache.Client) *SocialService {
+func NewSocialService(repo *SocialRepository, accountrepo account.AccountRepository, socialMQ *rabbitmq.SocialMQ, cache *rediscache.Client) *SocialService {
 	return &SocialService{repo: repo, accountrepo: accountrepo, socialMQ: socialMQ, cache: cache}
 }
 

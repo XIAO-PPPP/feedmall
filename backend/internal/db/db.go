@@ -4,6 +4,8 @@ import (
 	"feedsystem_video_go/internal/account"
 	"feedsystem_video_go/internal/config"
 	"feedsystem_video_go/internal/message"
+	"feedsystem_video_go/internal/order"
+	"feedsystem_video_go/internal/product"
 	"feedsystem_video_go/internal/social"
 	"feedsystem_video_go/internal/video"
 	"feedsystem_video_go/internal/worker"
@@ -30,6 +32,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&account.Account{}, &video.Video{}, &video.Like{}, &video.Comment{},
 		&social.Social{}, &video.OutboxMsg{}, &video.Tag{}, &video.VideoTag{},
 		&message.Message{}, &worker.Notification{},
+		// Feed 秒杀商城新增
+		&product.Product{}, &product.SeckillActivity{},
+		&order.Order{}, &order.Payment{}, &order.Team{},
 	)
 }
 

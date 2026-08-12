@@ -22,31 +22,61 @@ type VideoService struct {
 	popularityMQ *rabbitmq.PopularityMQ
 }
 
+// PublishResult 区分"新建"还是"幂等重放"。
+// Created=true → HTTP 201；Created=false → HTTP 200。
+type PublishResult struct {
+	Video   *Video
+	Created bool
+}
+
+// MaxIdempotencyKeyLength 是幂等键的最大长度。
+const MaxIdempotencyKeyLength = 128
+
 func NewVideoService(repo *VideoRepository, cache *rediscache.Client, popularityMQ *rabbitmq.PopularityMQ) *VideoService {
 	return &VideoService{repo: repo, cache: cache, cacheTTL: 5 * time.Minute, popularityMQ: popularityMQ}
 }
 
-func (vs *VideoService) Publish(ctx context.Context, video *Video) error {
+func (vs *VideoService) Publish(ctx context.Context, video *Video) (*PublishResult, error) {
 	if video == nil {
-		return errors.New("video is nil")
+		return nil, errors.New("video is nil")
 	}
 	video.Title = strings.TrimSpace(video.Title)
 	video.PlayURL = strings.TrimSpace(video.PlayURL)
 	video.CoverURL = strings.TrimSpace(video.CoverURL)
 
 	if video.Title == "" {
-		return errors.New("title is required")
+		return nil, errors.New("title is required")
 	}
 	if video.PlayURL == "" {
-		return errors.New("play url is required")
+		return nil, errors.New("play url is required")
 	}
 	if video.CoverURL == "" {
-		return errors.New("cover url is required")
+		return nil, errors.New("cover url is required")
+	}
+	// 校验幂等键长度
+	if video.IdempotencyKey != nil && len(*video.IdempotencyKey) > MaxIdempotencyKeyLength {
+		return nil, errors.New("client_token too long")
 	}
 
-	//事务保证视频写入库和消息写入本地消息表的一致性
+	// 幂等检查：同一个作者 + 同一个 client_token → 返回已有视频
+	if video.IdempotencyKey != nil && *video.IdempotencyKey != "" {
+		existing, err := vs.repo.FindByAuthorAndIdempotencyKey(ctx, video.AuthorID, *video.IdempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			return &PublishResult{Video: existing, Created: false}, nil
+		}
+	}
+
+	// 事务保证视频写入库和消息写入本地消息表的一致性
 	err := vs.repo.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(video).Error; err != nil {
+			if isDuplicateKeyError(err) {
+				// 并发场景：另一个请求刚好插入了相同的 idempotency_key
+				// 回退到幂等查询，结果由外层处理
+				return err
+			}
 			return err
 		}
 
@@ -73,8 +103,23 @@ func (vs *VideoService) Publish(ctx context.Context, video *Video) error {
 		}
 		return nil
 	})
-	return err
 
+	// 并发竞态处理：事务因唯一键冲突失败 → 回查幂等记录
+	if isDuplicateKeyError(err) && video.IdempotencyKey != nil && *video.IdempotencyKey != "" {
+		existing, lookupErr := vs.repo.FindByAuthorAndIdempotencyKey(ctx, video.AuthorID, *video.IdempotencyKey)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if existing != nil {
+			return &PublishResult{Video: existing, Created: false}, nil
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &PublishResult{Video: video, Created: true}, nil
 }
 
 func (vs *VideoService) Delete(ctx context.Context, id uint, authorID uint) error {

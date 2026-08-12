@@ -1,24 +1,132 @@
-# feedsystem_video_go
+# FeedMall
 
-基于 Go + Vue 3 的短视频 Feed 系统，含账号、视频、点赞、评论、关注、Feed 流、私信、通知，支持 Redis 缓存、RabbitMQ 异步 Worker、分片上传、SSE 实时推送、Docker Compose 部署。
+FeedMall 是一个微服务架构的 Feed 秒杀商城（视频 + 商品 + 秒杀），基于 Go + Gin 构建，拆分为 4 个微服务 + API 网关，集成 Prometheus + Grafana 可观测体系。
 
-## 更完整的视频 Feed 流系统项目
+## 技术栈
 
-[LeoninCS/GCFeed](https://github.com/LeoninCS/GCFeed) 是更为全面完整的视频 Feed 流系统项目，覆盖更丰富的业务能力与工程实践。
+| 维度 | 组件 |
+|------|------|
+| 语言 | Go 1.24 |
+| HTTP 框架 | Gin |
+| ORM | GORM |
+| 数据库 | MySQL 8.0 |
+| 缓存 / 分布式锁 / 限购 | Redis 7 |
+| 消息队列 | RabbitMQ |
+| 鉴权 | JWT（Access + Refresh Token，支持软硬鉴权） |
+| 可观测 | Prometheus + Grafana + pprof + RequestID 链路追踪 |
+| 部署 | Docker Compose（13 个容器一键启动） |
+| 负载测试 | vegeta |
 
-## 功能
+## 微服务架构
+
+```
+                  ┌─────────────────────────────┐
+                  │     gateway :8080             │   统一入口，路由分发
+                  └──────┬──────────────────────┘
+                         │
+    ┌────────┬───────────┼───────────┬──────────┐
+    ▼        ▼           ▼           ▼          ▼
+feed-svc  prod-svc   order-svc   user-svc    backend
+ :8081     :8082       :8083       :8084       :8085
+Feed流    商品/秒杀    订单/支付    账号/社交    Worker调度
+
+共享: MySQL :3307  Redis :6379  RabbitMQ :5672
+监控: Prometheus :9090  Grafana :3000
+```
+
+## 功能模块
 
 | 模块 | 功能 |
 |------|------|
-| 账号 | 注册、登录、Refresh Token、改名、改密、登出、头像上传、个人简介、主页统计 |
-| 视频 | 普通上传、5MB 分片上传、断点续传、封面上传、发布、作者作品、详情缓存、#话题标签 |
-| 点赞 | 点赞、取消点赞、是否已赞、已赞列表、RabbitMQ 异步落库、热度更新、SSE 通知 |
-| 评论 | 发布、删除、列表、@username 提及通知、RabbitMQ 异步落库、热度更新 |
-| 关注 | 关注、取关、粉丝列表、关注列表、粉丝/关注计数、SSE 通知 |
-| Feed | 推荐流、关注流、点赞榜、热榜、话题流、冷热分离、游标分页、短视频沉浸播放 |
-| 私信 | 发送私信、按对端用户查看最近 50 条会话 |
-| 通知 | 点赞/评论/关注事件通知、提及通知、SSE 实时推送、通知列表、未读计数、已读标记 |
-| 工程 | Docker Compose、`start.sh`、API/Worker 拆分运行、限流、pprof、健康检查 |
+| 用户服务 | 注册、登录、Refresh Token、改名、改密、登出、头像上传、个人简介 |
+| 商品服务 | 商品 CRUD、秒杀活动管理、秒杀状态 Redis 缓存、批量查询接口 |
+| 订单服务 | 秒杀锁单（幂等 + 分布式锁 + 库存扣减 + 限购）、结算、退单、支付超时自动退 |
+| Feed 服务 | 四种商品 Feed 流——最新、热门（Redis ZSet）、附近（Redis GEO）、关注、冷热分离、游标分页 |
+| 网关 | 请求路由分发、RequestID 注入、/metrics 指标暴露 |
+| 社交 | 关注、取关、粉丝列表、关注列表、粉丝/关注计数 |
+| 工程 | Docker Compose 13 容器一键启动、微服务独立部署、限流、pprof、健康检查、RequestID 链路追踪 |
+
+## 新手上手
+
+### 前置要求
+
+- Docker Desktop（WSL2/Linux/macOS 均可）
+- Go 1.24+（仅本地开发需要）
+- 确保 3307 / 6379 / 5672 / 8080 端口未被占用
+
+### 启动项目
+
+```bash
+# 1. 进入项目目录
+cd feedsystem_video_go
+
+# 2. 创建环境变量文件
+cp .env.example .env
+
+# 3. 一键启动全部 13 个容器
+docker compose up -d --build
+
+# 4. 检查所有容器是否健康
+docker compose ps
+# 所有容器 STATUS 都应显示 (healthy)
+```
+
+### 第一个请求
+
+```bash
+# 确认网关正常
+curl http://localhost:8080/healthz
+# → {"service":"gateway","status":"ok"}
+
+# 创建第一个商品
+curl -X POST http://localhost:8080/api/v1/admin/products \
+  -H "Content-Type: application/json" \
+  -d '{"goods_id":"P001","name":"测试商品","original_price":"99.00","store_id":"S1","store_name":"Demo店铺"}'
+# → 201 Created
+
+# 看商品 Feed
+curl http://localhost:8080/api/v1/feed/products/newest
+# → 返回刚才创建的商品
+```
+
+### 本地开发（不用 Docker）
+
+```bash
+# 1. 启动依赖
+docker compose up -d mysql redis rabbitmq
+
+# 2. 启动网关（终端 1）
+cd backend
+CONFIG_PATH=configs/config.compose-local.yaml go run ./cmd/gateway
+
+# 3. 启动各个微服务（终端 2-5）
+SERVER_PORT=8081 go run ./cmd/feed-service
+SERVER_PORT=8082 go run ./cmd/product-service
+SERVER_PORT=8083 go run ./cmd/order-service
+SERVER_PORT=8084 go run ./cmd/user-service
+```
+
+### 停服与清理
+
+```bash
+docker compose down          # 停止所有容器，保留数据
+docker compose down -v       # 停止并删除所有数据（数据库、Redis、上传文件）
+```
+
+## 核心设计亮点
+
+| 维度 | 设计 | 说明 |
+|------|------|------|
+| 幂等性 | 全链路幂等 | Domain 校验 → DB 唯一索引兜底 → Application 竞态回查 → HTTP 201/200 区分新建/重放 |
+| 秒杀锁单 | 分布式锁 + Redis 库存 | SETNX 互斥锁 → DecrBy 原子库存扣减 → 失败回滚 → 限购检查 |
+| 降级策略 | MQ 不可用直写 DB | 点赞/评论异步优先，MQ 失败自动降级为事务直写 |
+| 冷热分离 | Redis ZSET + MySQL | Feed 热数据走 Redis ZSET，冷数据回源 MySQL，拼接返回 |
+| 热榜 | 分钟桶 + ZUNIONSTORE | 热度写入分散到 60 个分钟桶，查询时聚合快照分页 |
+| 缓存架构 | L1 本地 → L2 Redis → L3 MySQL | 三级缓存 + singleflight 防击穿 + 主动失效 |
+| 鉴权自愈 | Redis → MySQL 回退 | 鉴权优先查 Redis 缓存，未命中回源 MySQL 并自动回填 |
+| Repository 接口 | 依赖反转 | Service 依赖 Repository 接口而非具体实现，可 Mock 测试 |
+| Functional Options | 可选依赖注入 | Redis/MQ 通过 Options 注入，不传则自动降级 |
+| 微服务拆分 | 按业务领域 | Feed / 商品 / 订单 / 用户 各自独立进程，独立部署 |
 
 ## Docker Compose 一键启动
 
@@ -26,152 +134,207 @@
 docker compose up -d --build
 ```
 
-访问：
-- 前端：`http://localhost:5173`
-- 后端 API：`http://localhost:8080`
-- RabbitMQ 管理台：`http://localhost:15672`（`admin` / `password123`）
+启动后 13 个容器：
 
-Docker Compose 会读取 `.env`，缺省使用 `feedsystem-dev-secret-key`。生产环境请修改 `JWT_SECRET`。
-
-## 脚本启动
-
-```bash
-./start.sh
-```
-
-`start.sh` 默认启动 RabbitMQ、Redis、后端 API、Worker 与前端。常用开关：
-
-```bash
-START_FRONTEND=0 ./start.sh       # API + Worker
-START_WORKER=0 ./start.sh         # API + 前端
-STOP_DOCKER=1 ./start.sh          # 退出时停止脚本拉起的 compose 服务
-CONFIG_PATH=configs/config.yaml ./start.sh
-```
+| 服务 | 端口 | 说明 |
+|------|------|------|
+| gateway | `:8080` | API 网关，统一入口 |
+| feed-service | `:8081` | Feed 流服务 |
+| product-service | `:8082` | 商品 + 秒杀服务 |
+| order-service | `:8083` | 订单 + 支付服务 |
+| user-service | `:8084` | 账号 + 社交服务 |
+| backend | `:8085` | 原有单体（Worker 调度） |
+| worker | - | 异步消费者 |
+| frontend | `:5173` | 前端页面 |
+| prometheus | `:9090` | 指标采集 |
+| grafana | `:3000` | 监控仪表盘（`admin` / `admin`） |
+| mysql | `:3307` | MySQL（`root` / `123456`, DB `feedsystem`） |
+| redis | `:6379` | Redis（密码 `123456`） |
+| rabbitmq | `:5672` `:15672` | RabbitMQ（管理台 `admin` / `password123`） |
 
 ## 本地开发
 
 ```bash
-# 启动依赖
+# 启动基础设施
 docker compose up -d mysql redis rabbitmq
 
-# 后端
+# 各个微服务（可单独启动）
 cd backend
-CONFIG_PATH=configs/config.compose-local.yaml go run ./cmd
-
-# Worker
-CONFIG_PATH=configs/config.compose-local.yaml go run ./cmd/worker
-
-# 前端
-cd frontend
-npm install && npm run dev
+CONFIG_PATH=configs/config.compose-local.yaml go run ./cmd/gateway
+CONFIG_PATH=configs/config.compose-local.yaml SERVER_PORT=8081 go run ./cmd/feed-service
+CONFIG_PATH=configs/config.compose-local.yaml SERVER_PORT=8082 go run ./cmd/product-service
+CONFIG_PATH=configs/config.compose-local.yaml SERVER_PORT=8083 go run ./cmd/order-service
+CONFIG_PATH=configs/config.compose-local.yaml SERVER_PORT=8084 go run ./cmd/user-service
 ```
-
-## CI
-
-GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及推送到 `main`、`master` 时运行。
-
-- 后端：Go 1.24.x，执行 `go mod download`、`go vet ./...`、`go test -race -count=1 ./...`
-- 前端：Node.js 22，执行 `npm ci`、`npm run build`
 
 ## 接口清单
 
-### 账号 `/account`
+### 用户服务 `/api/v1/account`
+
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/register` | 否 | 注册（限流 5次/时/IP） |
 | POST | `/login` | 否 | 登录，返回 access_token + refresh_token |
-| POST | `/refresh` | 否 | 刷新 access_token（用 refresh_token） |
-| POST | `/changePassword` | 否 | 改密码（需旧密码） |
+| POST | `/refresh` | 否 | 刷新 access_token |
 | POST | `/findByID` | 否 | 按 ID 查用户 |
 | POST | `/findByUsername` | 否 | 按用户名查 |
-| POST | `/getProfile` | 否 | 用户主页（视频数/获赞/粉丝数） |
-| POST | `/logout` | JWT | 登出（同时失效双 token） |
-| POST | `/rename` | JWT | 改名 |
-| POST | `/uploadAvatar` | JWT | 上传头像（jpg/png/webp，≤10MB） |
+| POST | `/getProfile` | 否 | 用户主页 |
+| POST | `/changePassword` | 否 | 改密码 |
+| POST | `/logout` | JWT | 登出（失效双 token） |
+| POST | `/rename` | JWT | 改名（换新 token） |
+| POST | `/uploadAvatar` | JWT | 上传头像 |
 | POST | `/updateProfile` | JWT | 更新简介/头像 |
 
-### 视频 `/video`
-| 方法 | 路径 | 鉴权 | 说明 |
-|------|------|------|------|
-| POST | `/publish` | JWT | 发布视频（自动提取 #话题） |
-| POST | `/uploadVideo` | JWT | 上传视频文件（mp4，≤200MB） |
-| POST | `/uploadCover` | JWT | 上传封面（jpg/png/webp，≤10MB） |
-| POST | `/chunk/init` | JWT | 初始化分片上传（文件 MD5、大小、分片数） |
-| POST | `/chunk/upload` | JWT | 上传单个分片（multipart，含分片 MD5 校验） |
-| POST | `/chunk/status` | JWT | 查询已上传分片 |
-| POST | `/chunk/complete` | JWT | 合并分片并返回 play_url |
-| POST | `/listByAuthorID` | 否 | 按作者查视频 |
-| POST | `/getDetail` | 否 | 视频详情缓存 |
+### 社交 `/api/v1/social`
 
-### 点赞 `/like`
-| 方法 | 路径 | 鉴权 | 说明 |
-|------|------|------|------|
-| POST | `/like` | JWT | 点赞 |
-| POST | `/unlike` | JWT | 取消点赞 |
-| POST | `/isLiked` | JWT | 是否已赞 |
-| POST | `/listMyLikedVideos` | JWT | 我赞过的视频 |
-
-### 评论 `/comment`
-| 方法 | 路径 | 鉴权 | 说明 |
-|------|------|------|------|
-| POST | `/listAll` | 否 | 评论列表（分页200，按时间升序） |
-| POST | `/publish` | JWT | 发布评论（支持 @username 提及） |
-| POST | `/delete` | JWT | 删除评论 |
-
-### 关注 `/social`
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/follow` | JWT | 关注 |
 | POST | `/unfollow` | JWT | 取关 |
-| POST | `/getAllFollowers` | JWT | 粉丝列表（含粉丝数） |
-| POST | `/getAllVloggers` | JWT | 关注列表（含关注数） |
+| POST | `/getAllFollowers` | JWT | 粉丝列表 |
+| POST | `/getAllVloggers` | JWT | 关注列表 |
 | POST | `/getCounts` | JWT | 粉丝/关注计数 |
 
-### Feed `/feed`
-| 方法 | 路径 | 鉴权 | 说明 |
-|------|------|------|------|
-| POST | `/listLatest` | 软鉴权 | 最新视频（游标分页） |
-| POST | `/listLikesCount` | 软鉴权 | 点赞排行（复合游标） |
-| POST | `/listByPopularity` | 软鉴权 | 热度榜（快照分页） |
-| POST | `/listByFollowing` | JWT | 关注流 |
-| POST | `/listByTag` | 软鉴权 | 按 #话题 浏览 |
+### 商品 Feed `/api/v1/feed/products`
 
-### 通知 `/notification`
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| GET | `/stream?token=<access_token>` | 是 | SSE 实时推送，也支持 `Authorization: Bearer <token>` |
-| POST | `/list` | 是 | 最近 50 条通知 |
-| POST | `/markRead` | 是 | 标记已读；传 `id` 标记单条，省略 `id` 标记全部 |
-| POST | `/unreadCount` | 是 | 未读计数 |
+| GET | `/newest` | 否 | 最新上架商品 |
+| GET | `/hot` | 否 | 热门商品（ZSet 排行降级 DB） |
+| GET | `/nearby?lng=&lat=` | 否 | 附近商品（Redis GEO 降级 DB） |
+| GET | `/following` | JWT | 关注店铺新品 |
 
-### 私信 `/message`
+### 商品 `/api/v1/products`
+
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| POST | `/send` | JWT | 发送私信 |
-| POST | `/list` | JWT | 对话列表 |
+| GET | `/` | 否 | 商品列表（含秒杀状态） |
+| GET | `/:goods_id/seckill-status` | 否 | 商品秒杀状态 |
+
+### 订单 `/api/v1/order`
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| POST | `/lock` | 否 | 秒杀锁单（幂等，201 新建 / 200 已有） |
+| POST | `/settle` | 否 | 结算（支付回调触发） |
+| POST | `/refund` | 否 | 退单 |
+| GET | `/:out_trade_no` | 否 | 查单 |
+
+### 管理员 `/api/v1/admin`
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/products` | 创建商品 |
+| PUT | `/products/:goods_id` | 更新商品 |
+| DELETE | `/products/:goods_id` | 删除商品 |
+| POST | `/seckill` | 创建秒杀活动 |
+| GET | `/seckill` | 秒杀活动列表 |
+
+### 内部接口
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/internal/products/batch` | 批量查商品详情（Feed 服务调用） |
+
+### 可观测
+
+| 服务 | 端点 | 说明 |
+|------|------|------|
+| 所有服务 | `GET /healthz` | 健康检查（含 `request_id`） |
+| 所有服务 | `GET /metrics` | Prometheus 指标（QPS、延迟、活跃连接数） |
+| Prometheus | `:9090` | 指标采集与查询 |
+| Grafana | `:3000` | `admin`/`admin`，需手动添加 Prometheus 数据源 `http://prometheus:9090` |
+
+## 快速验证
+
+```bash
+# 1. 创建商品
+curl -X POST http://localhost:8080/api/v1/admin/products \
+  -H "Content-Type: application/json" \
+  -d '{"goods_id":"G001","name":"iPhone 17","original_price":"6999.00","store_id":"S1","store_name":"Apple旗舰店"}'
+
+# 2. 创建秒杀活动
+curl -X POST http://localhost:8080/api/v1/admin/seckill \
+  -H "Content-Type: application/json" \
+  -d '{"activity_id":1001,"goods_id":"G001","seckill_price":"9.90","stock_total":100,"start_time":"2026-01-01 00:00:00","end_time":"2026-12-31 23:59:59","valid_minutes":30}'
+
+# 3. 浏览 Feed
+curl http://localhost:8080/api/v1/feed/products/newest
+
+# 4. 秒杀锁单
+docker compose exec redis redis-cli -a 123456 SET "v1:feedmall:stock:G001" 100
+curl -X POST http://localhost:8080/api/v1/order/lock \
+  -H "Content-Type: application/json" \
+  -d '{"goods_id":"G001","out_trade_no":"ORDER-001","user_id":1}'
+
+# 5. 结算
+curl -X POST http://localhost:8080/api/v1/order/settle \
+  -H "Content-Type: application/json" \
+  -d '{"out_trade_no":"ORDER-001"}'
+
+# 6. 幂等验证（重复锁单返回已有订单）
+curl -X POST http://localhost:8080/api/v1/order/lock \
+  -H "Content-Type: application/json" \
+  -d '{"goods_id":"G001","out_trade_no":"ORDER-001","user_id":1}'
+# → HTTP 200 (created: false)
+```
+
+## 压测
+
+```bash
+# 安装 vegeta
+go install github.com/tsenart/vegeta/v12@latest
+
+# 运行压测（50 QPS × 10s，3 个场景）
+bash deploy/loadtest/run.sh
+
+# 更高压力
+bash deploy/loadtest/run.sh http://localhost:8080 200 30s
+```
 
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `JWT_SECRET` | `feedsystem-dev-secret-key` | JWT 签名密钥，生产须改 |
-| `SERVER_PORT` | `8080` | 后端监听端口 |
-| `MYSQL_HOST` / `MYSQL_PORT` | 配置文件值 | MySQL 地址 |
-| `MYSQL_USER` / `MYSQL_PASSWORD` | 配置文件值 | MySQL 账号密码 |
+| `JWT_SECRET` | `feedsystem-dev-secret-key` | JWT 签名密钥 |
 | `MYSQL_ROOT_PASSWORD` | `123456` | MySQL root 密码 |
 | `MYSQL_DATABASE` | `feedsystem` | MySQL 数据库名 |
-| `REDIS_HOST` / `REDIS_PORT` | 配置文件值 | Redis 地址 |
 | `REDIS_PASSWORD` | `123456` | Redis 密码 |
-| `REDIS_DB` | `0` | Redis DB |
-| `RABBITMQ_HOST` / `RABBITMQ_PORT` | 配置文件值 | RabbitMQ 地址 |
 | `RABBITMQ_USER` / `RABBITMQ_PASS` | `admin` / `password123` | RabbitMQ 账号 |
+| `GATEWAY_PORT` | `8080` | 网关监听端口 |
 
-详见 `.env.example`。
+## 项目结构
 
-## 运维与可观测性
+```
+├── backend/
+│   ├── cmd/
+│   │   ├── main.go              # 原有单体 API
+│   │   ├── worker/main.go       # 异步 Worker
+│   │   ├── gateway/main.go      # API 网关
+│   │   ├── feed-service/main.go # Feed 微服务
+│   │   ├── product-service/     # 商品微服务
+│   │   ├── order-service/       # 订单微服务
+│   │   └── user-service/        # 用户微服务
+│   ├── internal/
+│   │   ├── account/             # 用户模块
+│   │   ├── product/             # 商品 + 秒杀模块
+│   │   ├── order/               # 订单 + 支付模块
+│   │   ├── feed/                # Feed 流 + 4 种商品 Feed
+│   │   ├── social/              # 社交模块
+│   │   ├── video/               # 视频模块（保留）
+│   │   ├── db/                  # 数据库初始化 + AutoMigrate
+│   │   ├── http/                # 路由定义（gateway + 各服务 router）
+│   │   ├── middleware/          # JWT / 限流 / Redis / 指标
+│   │   └── config/              # 配置加载（YAML + 环境变量覆盖）
+│   └── configs/                 # YAML 配置文件
+├── deploy/
+│   ├── prometheus/prometheus.yml
+│   ├── grafana/dashboards/
+│   └── loadtest/run.sh
+├── docker-compose.yml
+└── Feed秒杀商城-改造步骤.md
+```
 
-- `GET /healthz` 返回后端健康状态。
-- 本地配置默认开启 pprof：API `localhost:6060`，Worker `localhost:6061`。
-- 上传文件写入 `backend/.run/uploads`；Docker 环境挂载到 `backend_uploads` volume。
-- Redis 用于 Token 缓存、视频实体缓存、Feed 时间线、热榜窗口、分片上传会话。
-- RabbitMQ Topic Exchange 覆盖点赞、评论、关注、热度、视频时间线事件，并配置 DLX。
+## 许可证
+
+MIT

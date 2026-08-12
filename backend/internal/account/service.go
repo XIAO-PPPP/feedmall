@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"feedsystem_video_go/internal/auth"
+	"feedsystem_video_go/internal/middleware/requestid"
 	"log"
 	"strconv"
 	"strings"
@@ -17,16 +18,12 @@ import (
 )
 
 type AccountService struct {
-	accountRepository *AccountRepository
+	accountRepository AccountRepository
 	cache             *rediscache.Client
 }
 
-var (
-	ErrUsernameTaken       = errors.New("username already exists")
-	ErrNewUsernameRequired = errors.New("new_username is required")
-)
 
-func NewAccountService(accountRepository *AccountRepository, cache *rediscache.Client) *AccountService {
+func NewAccountService(accountRepository AccountRepository, cache *rediscache.Client) *AccountService {
 	return &AccountService{accountRepository: accountRepository, cache: cache}
 }
 
@@ -116,8 +113,9 @@ func (as *AccountService) Login(ctx context.Context, username, password string) 
 		return "", "", err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.Password), []byte(password)); err != nil {
-		return "", "", err
+		return "", "", ErrInvalidCredentials
 	}
+	log.Printf("[%s] account login: user=%d username=%s", requestid.FromContext(ctx), account.ID, account.Username)
 	accessToken, err := auth.GenerateToken(account.ID, account.Username)
 	if err != nil {
 		return "", "", err
